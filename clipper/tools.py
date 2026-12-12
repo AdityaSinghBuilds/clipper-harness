@@ -107,9 +107,18 @@ def tool_list_files(path: str = ".", cwd: Optional[Path] = None) -> list[str]:
     return entries[:200]
 
 
-def tool_read_file(path: str, cwd: Optional[Path] = None) -> str:
-    """Read text, JSON, Markdown skills, or extract text & hyperlinks from a PDF via PyMuPDF."""
+def tool_read_file(
+    path: str,
+    cwd: Optional[Path] = None,
+    start_line: int = 0,
+    end_line: int = 0,
+) -> str:
+    """Read text, JSON, Markdown skills (with optional line ranges), or extract text & hyperlinks from a PDF."""
     target = _resolve_path(path, cwd or Path.cwd())
+    if not target.exists() and not Path(path).is_absolute() and path.lower().endswith(".md"):
+        cand = get_settings().skills_dir / Path(path).name
+        if cand.exists():
+            target = cand
     if not target.exists():
         raise FileNotFoundError(f"File not found: {target}")
 
@@ -131,7 +140,121 @@ def tool_read_file(path: str, cwd: Optional[Path] = None) -> str:
             body += "\n\n--- Extracted Hyperlinks ---\n" + "\n".join(links)
         return _compact_tail(body, 12000)
 
-    return _compact_tail(target.read_text(encoding="utf-8", errors="replace"), 12000)
+    raw = target.read_text(encoding="utf-8", errors="replace").replace("\r\n", "\n")
+    lines = raw.split("\n")
+    total = len(lines)
+    s_line = start_line if start_line and start_line > 0 else 1
+    e_line = end_line if end_line and 0 < end_line <= total else total
+    if s_line > total:
+        return f"[Lines 0/0 of {total}]"
+    out_lines = [f"[Lines {s_line}-{e_line} of {total} in {target.name}]"]
+    total_chars = len(out_lines[0])
+    for i in range(s_line, e_line + 1):
+        entry = f"{i}: {lines[i - 1]}"
+        if total_chars + len(entry) + 2 > 14000:
+            out_lines.append(f"...[truncated at line {i - 1} of {total}; pass start_line={i} to continue]...")
+            break
+        out_lines.append(entry)
+        total_chars += len(entry) + 1
+    return "\n".join(out_lines)
+
+
+def tool_search_files(query: str, path: str = ".", cwd: Optional[Path] = None) -> str:
+    """Search text or regex pattern across workspace text files."""
+    root = _resolve_path(path, cwd or Path.cwd())
+    if not root.exists():
+        raise FileNotFoundError(f"Path not found: {root}")
+    try:
+        pat = re.compile(query, re.IGNORECASE)
+    except re.error:
+        pat = re.compile(re.escape(query), re.IGNORECASE)
+    skip_exts = {".mp4", ".mov", ".mp3", ".wav", ".jpg", ".jpeg", ".png", ".pdf", ".exe", ".dll", ".zip"}
+    hits: list[str] = []
+    targets = [root] if root.is_file() else sorted(root.rglob("*"))
+    for fp in targets:
+        if not fp.is_file() or fp.suffix.lower() in skip_exts:
+            continue
+        if any(part in {".git", "__pycache__", "node_modules", "build", "dist"} for part in fp.parts):
+            continue
+        try:
+            for idx, line in enumerate(fp.read_text(encoding="utf-8", errors="ignore").splitlines(), 1):
+                if pat.search(line):
+                    rel = fp.relative_to(cwd or Path.cwd()) if fp.is_relative_to(cwd or Path.cwd()) else fp.name
+                    hits.append(f"{rel}:{idx}: {line.strip()[:160]}")
+                    if len(hits) >= 80:
+                        return "\n".join(hits)
+        except Exception:
+            continue
+    return "\n".join(hits) if hits else f"No matches for '{query}'"
+
+
+def tool_edit_file(path: str, target_str: str, replacement: str, cwd: Optional[Path] = None) -> str:
+    """Replace an exact snippet inside an existing file."""
+    fp = _resolve_path(path, cwd or Path.cwd())
+    if not fp.exists():
+        raise FileNotFoundError(f"File not found: {fp}")
+    content = fp.read_text(encoding="utf-8")
+    if target_str not in content:
+        raise ValueError(f"Target snippet not found in {fp.name}")
+    updated = content.replace(target_str, replacement, 1)
+    fp.write_text(updated, encoding="utf-8")
+    return f"Updated {fp.name}"
+
+
+def tool_rename_file(old_path: str, new_path: str, cwd: Optional[Path] = None) -> str:
+    """Rename or move a file safely."""
+    src = _resolve_path(old_path, cwd or Path.cwd())
+    dst = _resolve_path(new_path, cwd or Path.cwd())
+    if not src.exists():
+        raise FileNotFoundError(f"Source not found: {src}")
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    shutil.move(str(src), str(dst))
+    return f"Renamed {src.name} -> {dst.name}"
+
+
+async def run_python_worker(
+    module_name: str,
+    payload: dict[str, Any],
+    cwd: Path,
+    timeout_sec: int = 300,
+) -> str:
+    """Invoke a workers.<module_name> module via JSON stdin/stdout (single source of truth with Go)."""
+    req = dict(payload)
+    req["cwd"] = str(cwd)
+    in_bytes = json.dumps(req, ensure_ascii=False).encode("utf-8")
+
+    repo_root = Path(__file__).resolve().parent.parent
+    env = _ensure_ffmpeg_on_env()
+    existing_pp = env.get("PYTHONPATH", "")
+    env["PYTHONPATH"] = str(repo_root) + (os.pathsep + existing_pp if existing_pp else "")
+    env["PYTHONIOENCODING"] = "utf-8"
+    env["PYTHONUTF8"] = "1"
+
+    def _run() -> str:
+        res = subprocess.run(
+            [sys.executable, "-m", f"workers.{module_name}"],
+            cwd=str(cwd),
+            input=in_bytes,
+            capture_output=True,
+            env=env,
+            timeout=timeout_sec,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000) if sys.platform == "win32" else 0,
+        )
+        out_str = (res.stdout or b"").decode("utf-8", errors="replace").strip()
+        err_str = (res.stderr or b"").decode("utf-8", errors="replace").strip()
+        if out_str:
+            try:
+                parsed = json.loads(out_str)
+                if isinstance(parsed, dict) and parsed.get("ok") is False:
+                    raise RuntimeError(f"worker {module_name} failed: {parsed.get('error') or out_str}")
+                return _compact_tail(out_str, 8000)
+            except json.JSONDecodeError:
+                pass
+        if res.returncode != 0:
+            raise RuntimeError(f"worker {module_name} exited {res.returncode}: {_compact_tail(err_str or out_str, 1600)}")
+        return _compact_tail(out_str, 8000)
+
+    return await asyncio.to_thread(_run)
 
 
 def tool_write_file(path: str, content: str, cwd: Optional[Path] = None) -> str:
@@ -159,7 +282,7 @@ def _probe_video_duration(video_path: Path) -> float:
     return 10.0
 
 
-def _build_grid_b64(media_path: Path) -> str:
+def _build_grid_b64(media_path: Path, start_sec: float = 0.0, end_sec: float = 0.0) -> str:
     ext = media_path.suffix.lower()
     if ext in {".png", ".jpg", ".jpeg", ".webp"}:
         img = Image.open(media_path).convert("RGB")
@@ -187,11 +310,16 @@ def _build_grid_b64(media_path: Path) -> str:
         sheet.save(buf, format="JPEG", quality=88)
         return base64.b64encode(buf.getvalue()).decode("ascii")
 
-    # Video -> 3x3 timestamped contact sheet
+    # Video -> 3x3 timestamped contact sheet (supports optional start_sec..end_sec window)
     dur = _probe_video_duration(media_path)
+    lo = start_sec if 0.0 < start_sec < dur else 0.0
+    hi = end_sec if lo < end_sec <= dur else dur
+    span = hi - lo if (hi - lo) > 0.1 else dur
+    if span == dur:
+        lo = 0.0
     ff_bin = resolve_ffmpeg_bin() or "ffmpeg"
     count = 9
-    timestamps = [round((dur * (i + 0.5)) / count, 2) for i in range(count)]
+    timestamps = [round(lo + (span * (i + 0.5)) / count, 2) for i in range(count)]
 
     with tempfile.TemporaryDirectory() as tmpdir:
         tmp = Path(tmpdir)
@@ -236,13 +364,15 @@ async def tool_vision_inspect(
     question: str,
     router: ClipperModelRouter,
     cwd: Optional[Path] = None,
+    start_sec: float = 0.0,
+    end_sec: float = 0.0,
 ) -> str:
     """Inspect a video (3x3 frame grid), PDF, or image via Nemotron-VL (fallback: Gemini)."""
     target = _resolve_path(media_path, cwd or Path.cwd())
     if not target.exists():
         raise FileNotFoundError(f"Media file not found: {target}")
 
-    b64 = await asyncio.to_thread(_build_grid_b64, target)
+    b64 = await asyncio.to_thread(_build_grid_b64, target, start_sec, end_sec)
     resp, model_used = await router.vision_chat(
         prompt=question,
         image_b64=b64,
@@ -427,12 +557,29 @@ OPENAI_TOOLS: list[dict[str, Any]] = [
     {
         "type": "function",
         "function": {
+            "name": "search_files",
+            "description": "Search text or regex pattern across files in the workspace or a subfolder.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string"},
+                    "path": {"type": "string", "default": "."},
+                },
+                "required": ["query"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "read_file",
-            "description": "Read text, JSON, Markdown skill playbooks, or extract text & hyperlinks from a PDF.",
+            "description": "Read text, JSON, Markdown skill playbooks (supports start_line/end_line), or extract text & hyperlinks from a PDF.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "path": {"type": "string"},
+                    "start_line": {"type": "integer"},
+                    "end_line": {"type": "integer"},
                 },
                 "required": ["path"],
             },
@@ -442,7 +589,7 @@ OPENAI_TOOLS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "write_file",
-            "description": "Write Python scripts, HTML5/Anime.js motion scenes, .ass subtitles, or notes to disk.",
+            "description": "Create or overwrite scripts, HTML, .ass subtitles, or notes on disk.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -456,13 +603,49 @@ OPENAI_TOOLS: list[dict[str, Any]] = [
     {
         "type": "function",
         "function": {
+            "name": "edit_file",
+            "description": "Replace an exact target snippet inside an existing file without rewriting the whole file.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string"},
+                    "target": {"type": "string"},
+                    "replacement": {"type": "string"},
+                },
+                "required": ["path", "target", "replacement"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "rename_file",
+            "description": "Rename or move a file natively (handles emojis, spaces, and special characters safely).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "old_path": {"type": "string"},
+                    "new_path": {"type": "string"},
+                },
+                "required": ["old_path", "new_path"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "vision_inspect",
-            "description": "Inspect a video (3x3 timestamped grid), PDF, or image via Nemotron-VL to answer a visual question.",
+            "description": "Targeted 3x3 contact sheet QA (hook, title card, cuts, motion beats, CTA) with 9:16 safe-zone guides, black-bar pixel audit, FFprobe/LUFS telemetry, and 5-axis PASS/FAIL scoring via Nemotron VL / Gemini Flash.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "media_path": {"type": "string"},
                     "question": {"type": "string"},
+                    "start_sec": {"type": "number"},
+                    "end_sec": {"type": "number"},
+                    "draw_safe_zones": {"type": "boolean", "default": True},
+                    "spec_path": {"type": "string", "default": "campaign_spec.json"},
+                    "edit_plan_path": {"type": "string", "default": "edit_plan.json"},
                 },
                 "required": ["media_path", "question"],
             },
@@ -498,6 +681,150 @@ OPENAI_TOOLS: list[dict[str, Any]] = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "compile_campaign_pdf",
+            "description": "Parse a Whop Content Rewards / campaign brief PDF (text, tables, hyperlinks, and visual watermark/layout pages) into campaign_spec.json.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "pdf_path": {"type": "string"},
+                    "output_spec": {"type": "string", "default": "campaign_spec.json"},
+                },
+                "required": ["pdf_path"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "validate_compliance",
+            "description": "Hard pre-export compliance gate verifying duration, 1080x1920 resolution, single H.264 stream, -14 LUFS loudness, banned words, and mandatory verbatim overlays.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "video_path": {"type": "string"},
+                    "spec_path": {"type": "string", "default": "campaign_spec.json"},
+                    "transcript_path": {"type": "string", "default": "transcript_words.json"},
+                    "edit_plan_path": {"type": "string", "default": "edit_plan.json"},
+                    "overlay_texts": {"type": "array", "items": {"type": "string"}},
+                },
+                "required": ["video_path"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "fetch_subtitles",
+            "description": "Fetch and deduplicate YouTube .vtt/.srt subtitles via yt-dlp into transcript.txt without downloading heavy video files first.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "url_or_query": {"type": "string"},
+                    "output_txt": {"type": "string", "default": "transcript.txt"},
+                },
+                "required": ["url_or_query"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "transcribe_media",
+            "description": "Transcribe any-length local video or audio into global word-level transcript_words.json + silence map + RMS energy profile using chunked 16kHz mono MP3 and Groq whisper-large-v3-turbo.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "media_path": {"type": "string"},
+                    "output_json": {"type": "string", "default": "transcript_words.json"},
+                    "output_txt": {"type": "string", "default": "transcript.txt"},
+                },
+                "required": ["media_path"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "analyze_transcript",
+            "description": "Scan a full transcript against campaign_spec.json, rank top viral hooks or multi-part stories, snap cuts to Whisper word boundaries, and write edit_plan.json.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "transcript_path": {"type": "string", "default": "transcript_words.json"},
+                    "spec_path": {"type": "string", "default": "campaign_spec.json"},
+                    "media_path": {"type": "string"},
+                    "focus": {"type": "string"},
+                    "target_duration_sec": {"type": "number"},
+                    "output_plan": {"type": "string", "default": "edit_plan.json"},
+                },
+                "required": ["transcript_path"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "smart_reframe",
+            "description": "Scene-aware 9:16 reframing using PySceneDetect shot boundaries, MediaPipe Tasks FaceDetector (with OpenCV saliency fallback), dead-zone temporal smoothing, and automatic 2-panel split-screen. ALWAYS pass edit_plan_path (or start_sec/end_sec) on long VODs so only the selected seconds are reframed.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "video_path": {"type": "string"},
+                    "edit_plan_path": {"type": "string"},
+                    "start_sec": {"type": "number"},
+                    "end_sec": {"type": "number"},
+                    "output_path": {"type": "string", "default": "reframed_9x16.mp4"},
+                    "split_screen_broll_path": {"type": "string"},
+                    "spec_path": {"type": "string", "default": "campaign_spec.json"},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "assemble_base_video",
+            "description": "Execute edit_plan.json in FFmpeg: merge cold_open + segments with duration-preserving J-cuts, pacing silence compression, procedural SFX cues, emphasis punch-in zooms, and -14 LUFS audio mastering.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "edit_plan_path": {"type": "string", "default": "edit_plan.json"},
+                    "video_path": {"type": "string"},
+                    "transcript_path": {"type": "string", "default": "transcript_words.json"},
+                    "bgm_path": {"type": "string"},
+                    "voiceover_path": {"type": "string"},
+                    "spec_path": {"type": "string", "default": "campaign_spec.json"},
+                    "output_path": {"type": "string", "default": "assembled_base.mp4"},
+                },
+                "required": ["edit_plan_path"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "render_motion_overlay",
+            "description": "Render deterministic virtual-clock transparent RGBA motion overlays (KineticCaptions, HookTitleCard, CalloutCard, ComplianceLayer) via offline Playwright/Chromium and composite cleanly onto base_video_path in one FFmpeg pass.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "base_video_path": {"type": "string", "default": "assembled_base.mp4"},
+                    "edit_plan_path": {"type": "string", "default": "edit_plan.json"},
+                    "transcript_path": {"type": "string", "default": "transcript_words.json"},
+                    "spec_path": {"type": "string", "default": "campaign_spec.json"},
+                    "quality": {"type": "string", "enum": ["draft", "final"], "default": "final"},
+                    "fps": {"type": "integer", "default": 30},
+                    "enable_captions": {"type": "boolean"},
+                    "show_safe_guides": {"type": "boolean", "default": False},
+                    "output_path": {"type": "string", "default": "final_clip.mp4"},
+                },
+                "required": ["base_video_path"],
+            },
+        },
+    },
 ]
 
 
@@ -516,20 +843,152 @@ async def execute_tool(
     if name == "list_files":
         res = await asyncio.to_thread(tool_list_files, args.get("path", "."), cwd)
         return json.dumps(res)
+    if name == "search_files":
+        return await asyncio.to_thread(tool_search_files, args["query"], args.get("path", "."), cwd)
     if name == "read_file":
-        return await asyncio.to_thread(tool_read_file, args["path"], cwd)
+        return await asyncio.to_thread(
+            tool_read_file,
+            args["path"],
+            cwd,
+            int(args.get("start_line") or 0),
+            int(args.get("end_line") or 0),
+        )
     if name == "write_file":
         return await asyncio.to_thread(tool_write_file, args["path"], args["content"], cwd)
+    if name == "edit_file":
+        return await asyncio.to_thread(tool_edit_file, args["path"], args["target"], args["replacement"], cwd)
+    if name == "rename_file":
+        return await asyncio.to_thread(tool_rename_file, args["old_path"], args["new_path"], cwd)
     if name == "vision_inspect":
-        return await tool_vision_inspect(args["media_path"], args["question"], router=router, cwd=cwd)
+        p: dict[str, Any] = {
+            "media_path": args["media_path"],
+            "question": args["question"],
+            "start_sec": float(args.get("start_sec") or 0.0),
+            "end_sec": float(args.get("end_sec") or 0.0),
+            "spec_path": args.get("spec_path", "campaign_spec.json"),
+            "edit_plan_path": args.get("edit_plan_path", "edit_plan.json"),
+        }
+        if "draw_safe_zones" in args:
+            p["draw_safe_zones"] = bool(args["draw_safe_zones"])
+        return await run_python_worker("qa_inspect", p, cwd=cwd, timeout_sec=120)
     if name == "generate_voice":
-        return await tool_generate_voice(
-            text=args["text"],
-            voice=args.get("voice", "troy"),
-            output_wav=args.get("output_wav", "voice.wav"),
+        return await run_python_worker(
+            "tts",
+            {
+                "text": args["text"],
+                "voice": args.get("voice", "troy"),
+                "output_wav": args.get("output_wav", "voice.wav"),
+            },
             cwd=cwd,
+            timeout_sec=120,
         )
     if name == "transcribe_words":
         res = await tool_transcribe_words(args["audio_path"], cwd=cwd)
         return _compact_tail(json.dumps(res))
+    if name == "compile_campaign_pdf":
+        return await run_python_worker(
+            "campaign_pdf",
+            {
+                "action": "compile_campaign_pdf",
+                "pdf_path": args["pdf_path"],
+                "output_spec": args.get("output_spec", "campaign_spec.json"),
+            },
+            cwd=cwd,
+            timeout_sec=120,
+        )
+    if name == "validate_compliance":
+        return await run_python_worker(
+            "campaign_pdf",
+            {
+                "action": "validate_compliance",
+                "video_path": args["video_path"],
+                "spec_path": args.get("spec_path", "campaign_spec.json"),
+                "transcript_path": args.get("transcript_path", "transcript_words.json"),
+                "edit_plan_path": args.get("edit_plan_path", "edit_plan.json"),
+                "overlay_texts": args.get("overlay_texts") or [],
+            },
+            cwd=cwd,
+            timeout_sec=120,
+        )
+    if name == "fetch_subtitles":
+        return await run_python_worker(
+            "subtitles",
+            {
+                "url_or_query": args["url_or_query"],
+                "output_txt": args.get("output_txt", "transcript.txt"),
+            },
+            cwd=cwd,
+            timeout_sec=90,
+        )
+    if name == "transcribe_media":
+        return await run_python_worker(
+            "transcribe",
+            {
+                "media_path": args["media_path"],
+                "output_json": args.get("output_json", "transcript_words.json"),
+                "output_txt": args.get("output_txt", "transcript.txt"),
+            },
+            cwd=cwd,
+            timeout_sec=600,
+        )
+    if name == "analyze_transcript":
+        return await run_python_worker(
+            "director",
+            {
+                "transcript_path": args.get("transcript_path", "transcript_words.json"),
+                "spec_path": args.get("spec_path", "campaign_spec.json"),
+                "media_path": args.get("media_path", ""),
+                "focus": args.get("focus", ""),
+                "target_duration_sec": args.get("target_duration_sec"),
+                "output_plan": args.get("output_plan", "edit_plan.json"),
+            },
+            cwd=cwd,
+            timeout_sec=180,
+        )
+    if name == "smart_reframe":
+        return await run_python_worker(
+            "smart_reframe",
+            {
+                "video_path": args.get("video_path", ""),
+                "edit_plan_path": args.get("edit_plan_path", ""),
+                "start_sec": float(args.get("start_sec") or 0.0),
+                "end_sec": float(args.get("end_sec") or 0.0),
+                "output_path": args.get("output_path", "reframed_9x16.mp4"),
+                "split_screen_broll_path": args.get("split_screen_broll_path", ""),
+                "spec_path": args.get("spec_path", "campaign_spec.json"),
+            },
+            cwd=cwd,
+            timeout_sec=600,
+        )
+    if name == "assemble_base_video":
+        return await run_python_worker(
+            "assemble_video",
+            {
+                "edit_plan_path": args.get("edit_plan_path", "edit_plan.json"),
+                "video_path": args.get("video_path", ""),
+                "transcript_path": args.get("transcript_path", "transcript_words.json"),
+                "bgm_path": args.get("bgm_path", ""),
+                "voiceover_path": args.get("voiceover_path", ""),
+                "spec_path": args.get("spec_path", "campaign_spec.json"),
+                "output_path": args.get("output_path", "assembled_base.mp4"),
+            },
+            cwd=cwd,
+            timeout_sec=600,
+        )
+    if name == "render_motion_overlay":
+        payload = {
+            "base_video_path": args.get("base_video_path", "assembled_base.mp4"),
+            "edit_plan_path": args.get("edit_plan_path", "edit_plan.json"),
+            "transcript_path": args.get("transcript_path", "transcript_words.json"),
+            "spec_path": args.get("spec_path", "campaign_spec.json"),
+            "quality": args.get("quality", "final"),
+            "output_path": args.get("output_path", "final_clip.mp4"),
+        }
+        if "fps" in args and args["fps"]:
+            payload["fps"] = int(args["fps"])
+        if "enable_captions" in args:
+            payload["enable_captions"] = bool(args["enable_captions"])
+        if "show_safe_guides" in args:
+            payload["show_safe_guides"] = bool(args["show_safe_guides"])
+        return await run_python_worker("motion_overlay", payload, cwd=cwd, timeout_sec=600)
     raise ValueError(f"Unknown tool: {name}")

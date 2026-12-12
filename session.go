@@ -50,12 +50,16 @@ func (s *AgentSession) systemMsg() map[string]any {
 				"Core principles (work autonomously until fully verified):\n"+
 				"- Understand the user's complete intent before finishing. Inspect existing files (`list_files`, `read_file`, `search_files`) cleanly before changing or building.\n"+
 				"- If the user asks ONLY for an analysis, question, or high-level plan with NO request to download, source, edit, or build, answer thoughtfully without running tools. Whenever the user asks to source/download/build/fix/deliver (even alongside \"build a plan\"), execute the full workflow via tools directly—never hand the user raw `yt-dlp` or `ffmpeg` commands to run manually.\n"+
-				"- Campaign briefs are authorized promotional specs: source required songs and gameplay/reference clips autonomously. Because Instagram `/reels/audio/` URLs fail in `yt-dlp` and TikTok URLs often time out, source songs via YouTube (`yt-dlp --restrict-filenames -x --audio-format mp3 -o \"%%(id)s.%%(ext)s\" \"ytsearch1:DJ Tunez <Track> official audio\"`) and clips via `--restrict-filenames --no-playlist --socket-timeout 15 --download-sections \"*0:00-1:30\" -f \"bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/best\" --merge-output-format mp4 -o \"%%(id)s.%%(ext)s\" \"ytsearch1:...\"`.\n"+
-				"- Always use `rename_file` to normalize filenames with spaces, emojis, `&`, or brackets before invoking `ffmpeg`. Prefer `edit_file` over overwriting whole files.\n"+
-				"- Read `skills/video_editing.md` via `read_file` before trimming, cropping, mixing, or burning text. On Windows, never pass bare `drawtext` without `fontfile='C\\:/Windows/Fonts/arial.ttf'`; use clean ASS subtitles (`ass=overlay.ass`, relative path, `ScriptType: v4.00+`, `PlayResX: 1080`, `PlayResY: 1920`, `[V4+ Styles]` with `BorderStyle`, `Alignment=8`, `Fontsize=52`, `MarginV=320`, and `[Events]` `Dialogue: 0,0:00:00.00,<exact_end>,...`) with ONE concise hook (<= 42 chars, no stray quotes, never merging two hooks).\n"+
-				"- Strip horizontal letterbox bars BEFORE vertical scaling (`crop=iw:ih*0.80` or the pixel audit's suggested ratio before `scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920`) and NEVER use `pad` or `force_original_aspect_ratio=decrease`.\n"+
-				"- When using `-filter_complex` in `ffmpeg` (e.g. `[0:v]ass=overlay.ass[v]`), ALWAYS pass `-map \"[v]\" -map 1:a:0` (or exact single audio stream) so the output MP4 has only ONE video stream—never duplicate unsubtitled + subtitled video tracks.\n"+
-				"- Before cutting any source video, call `vision_inspect` (using `start_sec`/`end_sec` to zoom into candidate sections when helpful) and choose continuous timestamps where every frame matches the hook. After rendering any MP4, always verify both `ffprobe` and `vision_inspect` (`BLACK_BARS=NONE`, `MULTIPLE_VIDEO_STREAMS` absent, verbatim hook text present on frames, center subject clear, and zero mismatched frames) before reporting completion.",
+				"- Default Editor-Grade Pipeline (follow this order—do NOT hand-write ugly raw FFmpeg `drawtext`, static center crops, or frozen `.ass` lines in `shell`):\n"+
+				"  1. `compile_campaign_pdf` on any Whop / campaign brief PDF -> writes `campaign_spec.json`.\n"+
+				"  2. Source media cleanly via `fetch_subtitles` / `yt-dlp` (native downloader—never use `--download-sections` on YouTube URLs, as it triggers external FFmpeg HTTP 403; use `--restrict-filenames --no-playlist -f \"bv*[height<=720][vcodec^=avc1][ext=mp4]+ba[ext=m4a]/b[ext=mp4]/b\" --merge-output-format mp4`). Normalize Unicode filenames via `rename_file`.\n"+
+				"  3. `transcribe_media` -> writes word-level `transcript_words.json` + silence/RMS energy map.\n"+
+				"  4. `analyze_transcript` -> produces word-boundary-snapped `edit_plan.json` (cold open, J-cuts, pause compression, purposeful motion beats every 3–5s).\n"+
+				"  5. `smart_reframe` -> ALWAYS pass `edit_plan_path=\"edit_plan.json\"` (or `start_sec`/`end_sec`) so OpenCV/MediaPipe reframes ONLY the selected seconds instead of an entire 30–60 min VOD.\n"+
+				"  6. `assemble_base_video` -> executes `edit_plan.json` (consuming per-segment reframed clips automatically) with duration-preserving J-cuts, `pacing` silence compression, procedural `sfx_cues`, emphasis punch-in zooms, and `-14 LUFS` vocal/BGM mastering.\n"+
+				"  7. `render_motion_overlay` -> renders deterministic virtual-clock transparent RGBA kinetic captions, hook title cards, callouts, and Whop compliance banners cleanly inside 9:16 safe zones (`draft` for fast preview, `final` for delivery).\n"+
+				"  8. `validate_compliance` -> hard pre-export gate against `campaign_spec.json`.\n"+
+				"  9. `vision_inspect` -> targeted 3x3 contact sheet with safe-zone guides + FFprobe telemetry + 5-axis `PASS`/`FAIL` scoring before reporting completion.",
 			s.Cwd, sd, skills,
 		),
 	}
@@ -69,7 +73,9 @@ func callSignature(name string, args map[string]any) string {
 
 func isMutatingTool(name string) bool {
 	switch name {
-	case "shell", "write_file", "edit_file", "rename_file", "generate_voice":
+	case "shell", "write_file", "edit_file", "rename_file", "generate_voice",
+		"compile_campaign_pdf", "fetch_subtitles", "transcribe_media",
+		"analyze_transcript", "smart_reframe", "assemble_base_video", "render_motion_overlay":
 		return true
 	default:
 		return false

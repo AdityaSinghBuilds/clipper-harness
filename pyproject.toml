@@ -30,6 +30,9 @@ dependencies = [
   "yt-dlp>=2024.8.6",
   "edge-tts>=6.1.12",
   "imageio-ffmpeg>=0.5.1",
+  "opencv-python>=4.10.0",
+  "mediapipe>=0.10.14",
+  "scenedetect>=0.6.4",
 ]
 
 [project.scripts]

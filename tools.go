@@ -153,14 +153,17 @@ func toolSchemas() []map[string]any {
 			"type": "function",
 			"function": map[string]any{
 				"name":        "vision_inspect",
-				"description": "Extract a 3x3 timestamped contact sheet from a video (full video or start_sec..end_sec window) and inspect it visually + run pixel/stream audits.",
+				"description": "Targeted 3x3 contact sheet QA (hook, title card, cuts, motion beats, CTA) with 9:16 safe-zone guides, black-bar pixel audit, FFprobe/LUFS telemetry, and 5-axis PASS/FAIL scoring via Nemotron VL / Gemini Flash.",
 				"parameters": map[string]any{
 					"type": "object",
 					"properties": map[string]any{
-						"media_path": map[string]any{"type": "string"},
-						"question":   map[string]any{"type": "string"},
-						"start_sec":  map[string]any{"type": "number"},
-						"end_sec":    map[string]any{"type": "number"},
+						"media_path":      map[string]any{"type": "string"},
+						"question":        map[string]any{"type": "string"},
+						"start_sec":       map[string]any{"type": "number"},
+						"end_sec":         map[string]any{"type": "number"},
+						"draw_safe_zones": map[string]any{"type": "boolean", "default": true},
+						"spec_path":       map[string]any{"type": "string", "default": "campaign_spec.json"},
+						"edit_plan_path":  map[string]any{"type": "string", "default": "edit_plan.json"},
 					},
 					"required": []string{"media_path", "question"},
 				},
@@ -194,7 +197,257 @@ func toolSchemas() []map[string]any {
 				},
 			},
 		},
+		{
+			"type": "function",
+			"function": map[string]any{
+				"name":        "compile_campaign_pdf",
+				"description": "Parse a Whop Content Rewards / campaign brief PDF (text, tables, hyperlinks, and visual watermark/layout pages) into a strict schema-validated campaign_spec.json.",
+				"parameters": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"pdf_path":    map[string]any{"type": "string", "description": "Path to the campaign PDF"},
+						"output_spec": map[string]any{"type": "string", "default": "campaign_spec.json"},
+					},
+					"required": []string{"pdf_path"},
+				},
+			},
+		},
+		{
+			"type": "function",
+			"function": map[string]any{
+				"name":        "validate_compliance",
+				"description": "Hard pre-export compliance gate verifying duration, 1080x1920 resolution, single H.264 stream, -14 LUFS loudness, banned words, and mandatory verbatim overlays against campaign_spec.json.",
+				"parameters": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"video_path":      map[string]any{"type": "string"},
+						"spec_path":       map[string]any{"type": "string", "default": "campaign_spec.json"},
+						"transcript_path": map[string]any{"type": "string", "default": "transcript_words.json"},
+						"edit_plan_path":  map[string]any{"type": "string", "default": "edit_plan.json"},
+						"overlay_texts":   map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+					},
+					"required": []string{"video_path"},
+				},
+			},
+		},
+		{
+			"type": "function",
+			"function": map[string]any{
+				"name":        "fetch_subtitles",
+				"description": "Fetch and deduplicate YouTube .vtt/.srt subtitles via yt-dlp into transcript.txt without downloading heavy video files first.",
+				"parameters": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"url_or_query": map[string]any{"type": "string"},
+						"output_txt":   map[string]any{"type": "string", "default": "transcript.txt"},
+					},
+					"required": []string{"url_or_query"},
+				},
+			},
+		},
+		{
+			"type": "function",
+			"function": map[string]any{
+				"name":        "transcribe_media",
+				"description": "Transcribe any-length local video or audio into global word-level transcript_words.json + silence map + RMS energy profile using chunked 16kHz mono MP3 and Groq whisper-large-v3-turbo.",
+				"parameters": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"media_path":  map[string]any{"type": "string"},
+						"output_json": map[string]any{"type": "string", "default": "transcript_words.json"},
+						"output_txt":  map[string]any{"type": "string", "default": "transcript.txt"},
+					},
+					"required": []string{"media_path"},
+				},
+			},
+		},
+		{
+			"type": "function",
+			"function": map[string]any{
+				"name":        "analyze_transcript",
+				"description": "Scan a full transcript against campaign_spec.json, rank top viral hooks or multi-part stories, snap cuts to Whisper word boundaries, and write edit_plan.json.",
+				"parameters": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"transcript_path":     map[string]any{"type": "string", "default": "transcript_words.json"},
+						"spec_path":           map[string]any{"type": "string", "default": "campaign_spec.json"},
+						"media_path":          map[string]any{"type": "string"},
+						"focus":               map[string]any{"type": "string"},
+						"target_duration_sec": map[string]any{"type": "number"},
+						"output_plan":         map[string]any{"type": "string", "default": "edit_plan.json"},
+					},
+					"required": []string{"transcript_path"},
+				},
+			},
+		},
+		{
+			"type": "function",
+			"function": map[string]any{
+				"name":        "smart_reframe",
+				"description": "Scene-aware 9:16 reframing using PySceneDetect shot boundaries, MediaPipe Tasks FaceDetector (with OpenCV saliency fallback), dead-zone temporal smoothing, and automatic 2-panel split-screen. ALWAYS pass edit_plan_path (or start_sec/end_sec) on long VODs so only the selected seconds are reframed.",
+				"parameters": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"video_path":              map[string]any{"type": "string"},
+						"edit_plan_path":          map[string]any{"type": "string", "description": "Reframe ONLY the selected segments in edit_plan.json (fast on long VODs)"},
+						"start_sec":               map[string]any{"type": "number", "description": "Optional window start for single-segment reframing"},
+						"end_sec":                 map[string]any{"type": "number", "description": "Optional window end for single-segment reframing"},
+						"output_path":             map[string]any{"type": "string", "default": "reframed_9x16.mp4"},
+						"split_screen_broll_path": map[string]any{"type": "string"},
+						"spec_path":               map[string]any{"type": "string", "default": "campaign_spec.json"},
+					},
+				},
+			},
+		},
+		{
+			"type": "function",
+			"function": map[string]any{
+				"name":        "assemble_base_video",
+				"description": "Execute edit_plan.json in FFmpeg: merge cold_open + segments with duration-preserving J-cuts, pacing silence compression, procedural SFX cues, emphasis punch-in zooms, and -14 LUFS audio mastering.",
+				"parameters": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"edit_plan_path":  map[string]any{"type": "string", "default": "edit_plan.json"},
+						"video_path":      map[string]any{"type": "string", "description": "Optional reframed source video override (omit when smart_reframe wrote per-segment reframed_media into edit_plan.json)"},
+						"transcript_path": map[string]any{"type": "string", "default": "transcript_words.json"},
+						"bgm_path":        map[string]any{"type": "string"},
+						"voiceover_path":  map[string]any{"type": "string"},
+						"spec_path":       map[string]any{"type": "string", "default": "campaign_spec.json"},
+						"output_path":     map[string]any{"type": "string", "default": "assembled_base.mp4"},
+					},
+					"required": []string{"edit_plan_path"},
+				},
+			},
+		},
+		{
+			"type": "function",
+			"function": map[string]any{
+				"name":        "render_motion_overlay",
+				"description": "Render deterministic virtual-clock transparent RGBA motion overlays (KineticCaptions, HookTitleCard, CalloutCard, ComplianceLayer) via offline Playwright/Chromium and composite cleanly onto base_video_path in one FFmpeg pass.",
+				"parameters": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"base_video_path":  map[string]any{"type": "string", "default": "assembled_base.mp4"},
+						"edit_plan_path":   map[string]any{"type": "string", "default": "edit_plan.json"},
+						"transcript_path":  map[string]any{"type": "string", "default": "transcript_words.json"},
+						"spec_path":        map[string]any{"type": "string", "default": "campaign_spec.json"},
+						"quality":          map[string]any{"type": "string", "enum": []string{"draft", "final"}, "default": "final"},
+						"fps":              map[string]any{"type": "integer", "default": 30},
+						"enable_captions":  map[string]any{"type": "boolean"},
+						"show_safe_guides": map[string]any{"type": "boolean", "default": false},
+						"output_path":      map[string]any{"type": "string", "default": "final_clip.mp4"},
+					},
+					"required": []string{"base_video_path"},
+				},
+			},
+		},
 	}
+}
+
+func findWorkersRoot(cwd string) string {
+	candidates := []string{cwd}
+	if exe, err := os.Executable(); err == nil {
+		candidates = append(candidates, filepath.Dir(exe))
+	}
+	if wd, err := os.Getwd(); err == nil {
+		candidates = append(candidates, wd)
+	}
+	for _, base := range candidates {
+		cur := base
+		for i := 0; i < 4; i++ {
+			if info, err := os.Stat(filepath.Join(cur, "workers")); err == nil && info.IsDir() {
+				return cur
+			}
+			parent := filepath.Dir(cur)
+			if parent == cur {
+				break
+			}
+			cur = parent
+		}
+	}
+	return cwd
+}
+
+func runPythonWorker(ctx context.Context, moduleName string, payload map[string]any, cwd string, timeoutSec int) (string, error) {
+	if timeoutSec <= 0 {
+		timeoutSec = 300
+	}
+	wCtx, cancel := context.WithTimeout(ctx, time.Duration(timeoutSec)*time.Second)
+	defer cancel()
+
+	root := findWorkersRoot(cwd)
+	pyBin := ""
+	venvWin := filepath.Join(root, ".venv", "Scripts", "python.exe")
+	venvUnix := filepath.Join(root, ".venv", "bin", "python")
+	if info, err := os.Stat(venvWin); err == nil && !info.IsDir() {
+		pyBin = venvWin
+	} else if info, err := os.Stat(venvUnix); err == nil && !info.IsDir() {
+		pyBin = venvUnix
+	}
+	if pyBin == "" {
+		var err error
+		pyBin, err = exec.LookPath("python")
+		if err != nil {
+			pyBin, err = exec.LookPath("python3")
+			if err != nil {
+				pyBin = "python"
+			}
+		}
+	}
+
+	reqMap := map[string]any{}
+	for k, v := range payload {
+		reqMap[k] = v
+	}
+	reqMap["cwd"] = cwd
+	inBytes, err := json.Marshal(reqMap)
+	if err != nil {
+		return "", err
+	}
+
+	cmd := exec.CommandContext(wCtx, pyBin, "-m", "workers."+moduleName)
+	cmd.Dir = cwd
+	cmd.Stdin = bytes.NewReader(inBytes)
+	env := os.Environ()
+	pyPath := root
+	if existing := os.Getenv("PYTHONPATH"); existing != "" {
+		pyPath = root + string(os.PathListSeparator) + existing
+	}
+	env = append(env, "PYTHONPATH="+pyPath, "PYTHONIOENCODING=utf-8", "PYTHONUTF8=1")
+	cmd.Env = env
+	cmd.SysProcAttr = &syscall.SysProcAttr{
+		HideWindow:    true,
+		CreationFlags: 0x08000000,
+	}
+
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+
+	runErr := cmd.Run()
+	outStr := strings.TrimSpace(stdout.String())
+	errStr := strings.TrimSpace(stderr.String())
+
+	if outStr != "" {
+		var parsed map[string]any
+		if json.Unmarshal([]byte(outStr), &parsed) == nil {
+			if okVal, has := parsed["ok"].(bool); has && !okVal {
+				msg, _ := parsed["error"].(string)
+				if msg == "" {
+					msg = outStr
+				}
+				return "", fmt.Errorf("worker %s failed: %s", moduleName, msg)
+			}
+			return compactTail(outStr, MaxOutputChars), nil
+		}
+	}
+	if runErr != nil {
+		if errStr != "" {
+			return "", fmt.Errorf("worker %s error (%v): %s", moduleName, runErr, compactTail(errStr, 1600))
+		}
+		return "", fmt.Errorf("worker %s error: %v", moduleName, runErr)
+	}
+	return compactTail(outStr, MaxOutputChars), nil
 }
 
 func runShell(command string, timeoutSec int, cwd string) map[string]any {
@@ -984,29 +1237,106 @@ func executeToolWithContext(ctx context.Context, name string, args map[string]an
 	case "rename_file":
 		return renameFile(str("old_path"), str("new_path"), cwd)
 	case "vision_inspect":
-		mp := resolvePath(str("media_path"), cwd)
-		audit := auditVideoFrameMetrics(mp)
-		b64, err := buildContactSheetRangeB64(mp, numF("start_sec"), numF("end_sec"))
-		if err != nil {
-			return "", err
+		p := map[string]any{
+			"media_path":     str("media_path"),
+			"question":       str("question"),
+			"start_sec":      numF("start_sec"),
+			"end_sec":        numF("end_sec"),
+			"spec_path":      str("spec_path"),
+			"edit_plan_path": str("edit_plan_path"),
 		}
-		vPrompt := "Strictly report ONLY pixels and letters actually visible in the contact sheet—do NOT assume or infer unrendered text. For any overlay/hook text, QUOTE the exact readable words verbatim or write OVERLAY_TEXT=NONE.\nQuestion: " + str("question")
-		ans, model, err := router.VisionChatWithContext(ctx, vPrompt, b64)
-		if err != nil {
-			return "", err
+		if v, ok := args["draw_safe_zones"].(bool); ok {
+			p["draw_safe_zones"] = v
 		}
-		if audit != "" {
-			return fmt.Sprintf("[%s]\n%s\n%s", model, audit, ans), nil
-		}
-		return fmt.Sprintf("[%s]\n%s", model, ans), nil
+		return runPythonWorker(ctx, "qa_inspect", p, cwd, 120)
 	case "generate_voice":
 		out := str("output_wav")
 		if out == "" {
 			out = "voice.wav"
 		}
-		return generateVoice(str("text"), str("voice"), out, cwd)
+		return runPythonWorker(ctx, "tts", map[string]any{
+			"text":       str("text"),
+			"voice":      str("voice"),
+			"output_wav": out,
+		}, cwd, 120)
 	case "transcribe_words":
 		return transcribeWords(str("audio_path"), cwd)
+	case "compile_campaign_pdf":
+		payload := map[string]any{
+			"action":      "compile_campaign_pdf",
+			"pdf_path":    str("pdf_path"),
+			"output_spec": str("output_spec"),
+		}
+		return runPythonWorker(ctx, "campaign_pdf", payload, cwd, 120)
+	case "validate_compliance":
+		payload := map[string]any{
+			"action":          "validate_compliance",
+			"video_path":      str("video_path"),
+			"spec_path":       str("spec_path"),
+			"transcript_path": str("transcript_path"),
+			"edit_plan_path":  str("edit_plan_path"),
+			"overlay_texts":   args["overlay_texts"],
+		}
+		return runPythonWorker(ctx, "campaign_pdf", payload, cwd, 120)
+	case "fetch_subtitles":
+		return runPythonWorker(ctx, "subtitles", map[string]any{
+			"url_or_query": str("url_or_query"),
+			"output_txt":   str("output_txt"),
+		}, cwd, 90)
+	case "transcribe_media":
+		return runPythonWorker(ctx, "transcribe", map[string]any{
+			"media_path":  str("media_path"),
+			"output_json": str("output_json"),
+			"output_txt":  str("output_txt"),
+		}, cwd, 600)
+	case "analyze_transcript":
+		return runPythonWorker(ctx, "director", map[string]any{
+			"transcript_path":     str("transcript_path"),
+			"spec_path":           str("spec_path"),
+			"media_path":          str("media_path"),
+			"focus":               str("focus"),
+			"target_duration_sec": numF("target_duration_sec"),
+			"output_plan":         str("output_plan"),
+		}, cwd, 180)
+	case "smart_reframe":
+		return runPythonWorker(ctx, "smart_reframe", map[string]any{
+			"video_path":              str("video_path"),
+			"edit_plan_path":          str("edit_plan_path"),
+			"start_sec":               numF("start_sec"),
+			"end_sec":                 numF("end_sec"),
+			"output_path":             str("output_path"),
+			"split_screen_broll_path": str("split_screen_broll_path"),
+			"spec_path":               str("spec_path"),
+		}, cwd, 600)
+	case "assemble_base_video":
+		return runPythonWorker(ctx, "assemble_video", map[string]any{
+			"edit_plan_path":  str("edit_plan_path"),
+			"video_path":      str("video_path"),
+			"transcript_path": str("transcript_path"),
+			"bgm_path":        str("bgm_path"),
+			"voiceover_path":  str("voiceover_path"),
+			"spec_path":       str("spec_path"),
+			"output_path":     str("output_path"),
+		}, cwd, 600)
+	case "render_motion_overlay":
+		p := map[string]any{
+			"base_video_path": str("base_video_path"),
+			"edit_plan_path":  str("edit_plan_path"),
+			"transcript_path": str("transcript_path"),
+			"spec_path":       str("spec_path"),
+			"quality":         str("quality"),
+			"output_path":     str("output_path"),
+		}
+		if f := numI("fps"); f > 0 {
+			p["fps"] = f
+		}
+		if v, ok := args["enable_captions"].(bool); ok {
+			p["enable_captions"] = v
+		}
+		if v, ok := args["show_safe_guides"].(bool); ok {
+			p["show_safe_guides"] = v
+		}
+		return runPythonWorker(ctx, "motion_overlay", p, cwd, 600)
 	default:
 		return "", fmt.Errorf("unknown tool: %s", name)
 	}

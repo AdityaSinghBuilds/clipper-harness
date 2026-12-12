@@ -31,6 +31,9 @@ REQUIRED_PACKAGES: list[tuple[str, str]] = [
     ("edge_tts", "edge-tts>=6.1.12"),
     ("faster_whisper", "faster-whisper>=1.0.3"),
     ("yt_dlp", "yt-dlp>=2024.8.6"),
+    ("cv2", "opencv-python>=4.10.0"),
+    ("mediapipe", "mediapipe>=0.10.14"),
+    ("scenedetect", "scenedetect>=0.6.4"),
 ]
 
 
