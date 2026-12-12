@@ -1,0 +1,45 @@
+# Secrets & local credentials
+.env
+.env.*
+!.env.example
+*credentials*.json
+
+# Local runtime artifacts & media
+runs/
+sessions/
+output/
+clipper_rename_test/
+*.mp4
+*.mp3
+*.wav
+*.m4a
+*.mkv
+*.webm
+*.ass
+*.srt
+*.pdf
+
+# Build & release artifacts
+build/
+dist/
+*.exe
+*.zip
+*.egg-info/
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Scratch helper scripts
+copy_script.py
+download_audio.bat
+download_media.bat
+download_streamer.bat
+rename_script.ps1
+final.concat.txt
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

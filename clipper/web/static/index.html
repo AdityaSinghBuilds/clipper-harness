@@ -1,0 +1,657 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Clipper</title>
+<style>
+  :root {
+    --bg: #141518;
+    --panel: #1b1c20;
+    --surface: #22242a;
+    --border: #2c2f36;
+    --border-strong: #3e424c;
+    --text: #eceef2;
+    --muted: #8e939e;
+    --amber: #e5a93c;
+    --amber-ink: #141518;
+    --ok: #3fb984;
+    --err: #e06c75;
+    --ease: cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    height: 100%;
+    background: var(--bg);
+    color: var(--text);
+    font-family: 'Segoe UI Variable', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif;
+    font-size: 13.5px;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+    overflow: hidden;
+  }
+
+  .shell {
+    display: grid;
+    grid-template-columns: 224px minmax(0, 1fr) 304px;
+    height: 100vh;
+    width: 100vw;
+  }
+  @media (max-width: 960px) {
+    .shell { grid-template-columns: 1fr; overflow-y: auto; height: auto; }
+  }
+
+  /* Left Rail */
+  .rail {
+    background: var(--panel);
+    border-right: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    padding: 14px 12px;
+    min-width: 0;
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 4px 6px 14px 6px;
+    border-bottom: 1px solid var(--border);
+  }
+  .brand-name { font-size: 15px; font-weight: 600; letter-spacing: -0.01em; }
+  .btn-ghost {
+    background: transparent;
+    border: 1px solid var(--border);
+    color: var(--text);
+    padding: 5px 10px;
+    border-radius: 6px;
+    font-size: 12px;
+    cursor: pointer;
+  }
+  .btn-ghost:hover { border-color: var(--border-strong); background: var(--surface); }
+
+  .sessions {
+    flex: 1;
+    overflow-y: auto;
+    margin-top: 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+  .sess-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    padding: 7px 9px;
+    border-radius: 6px;
+    cursor: pointer;
+    color: var(--muted);
+    font-size: 12.5px;
+  }
+  .sess-row:hover { background: var(--surface); color: var(--text); }
+  .sess-row.active { background: var(--surface); color: var(--text); box-shadow: inset 2px 0 0 var(--amber); }
+  .sess-title { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .sess-del { border: none; background: transparent; color: var(--muted); cursor: pointer; opacity: 0; font-size: 14px; }
+  .sess-row:hover .sess-del { opacity: 1; }
+  .sess-del:hover { color: var(--err); }
+
+  .rail-foot {
+    border-top: 1px solid var(--border);
+    padding-top: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  select, input[type="text"], input[type="password"], textarea {
+    background: var(--bg);
+    border: 1px solid var(--border);
+    color: var(--text);
+    border-radius: 6px;
+    padding: 7px 10px;
+    font-family: inherit;
+    font-size: 12.5px;
+    outline: none;
+  }
+  select:focus, input:focus, textarea:focus { border-color: var(--amber); }
+  .rail-actions { display: flex; gap: 6px; }
+  .rail-actions button { flex: 1; }
+
+  /* Center Workspace */
+  .workspace {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    background: var(--bg);
+  }
+  .attach-bar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    padding: 12px 18px;
+    border-bottom: 1px solid var(--border);
+    background: var(--panel);
+  }
+  .chips { display: flex; gap: 6px; flex-wrap: wrap; }
+  .chip {
+    font-size: 11.5px;
+    padding: 2px 8px;
+    border-radius: 5px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    color: var(--text);
+  }
+
+  /* Dynamic Plan Bar (only visible when agent creates a plan) */
+  .plan-bar {
+    display: none;
+    padding: 10px 18px;
+    border-bottom: 1px solid var(--border);
+    background: #18191d;
+    gap: 8px;
+    flex-wrap: wrap;
+    align-items: center;
+  }
+  .plan-bar.visible { display: flex; }
+  .plan-task {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    padding: 3px 9px;
+    border-radius: 5px;
+    border: 1px solid var(--border);
+    color: var(--muted);
+    background: var(--bg);
+  }
+  .plan-task.in_progress { border-color: var(--amber); color: var(--text); }
+  .plan-task.done { border-color: rgba(63, 185, 132, 0.4); color: var(--ok); }
+  .plan-task.failed { border-color: rgba(224, 108, 117, 0.4); color: var(--err); }
+
+  .thread {
+    flex: 1;
+    overflow-y: auto;
+    overflow-x: hidden;
+    padding: 18px 22px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    min-width: 0;
+  }
+  .msg {
+    flex-shrink: 0;
+    max-width: 76ch;
+    padding: 10px 14px;
+    border-radius: 8px;
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+  .msg.user {
+    align-self: flex-end;
+    background: var(--surface);
+    border: 1px solid var(--border-strong);
+  }
+  .msg.assistant {
+    align-self: flex-start;
+    background: transparent;
+    padding: 4px 0;
+    color: var(--text);
+  }
+  .tool-card {
+    flex-shrink: 0;
+    max-width: 76ch;
+    width: 100%;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    padding: 7px 11px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 11.5px;
+    color: var(--muted);
+    min-width: 0;
+  }
+  .tool-head { display: flex; justify-content: space-between; gap: 10px; }
+  .tool-name { color: var(--text); font-weight: 600; }
+  .tool-args { margin-top: 3px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tool-card details { margin-top: 4px; }
+  .tool-card pre {
+    margin-top: 4px;
+    max-height: 110px;
+    overflow-y: auto;
+    white-space: pre-wrap;
+    word-break: break-word;
+    color: #b7bcc7;
+  }
+
+  .composer {
+    padding: 12px 18px 16px 18px;
+    border-top: 1px solid var(--border);
+    background: var(--panel);
+    display: flex;
+    gap: 10px;
+    align-items: flex-end;
+  }
+  .composer textarea {
+    flex: 1;
+    min-height: 44px;
+    max-height: 140px;
+    resize: none;
+    font-size: 13px;
+  }
+  .btn-primary {
+    background: var(--amber);
+    color: var(--amber-ink);
+    border: none;
+    padding: 10px 18px;
+    border-radius: 6px;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .btn-primary:hover { filter: brightness(1.06); }
+  .btn-primary:disabled { opacity: 0.5; cursor: default; }
+
+  /* Right Monitor */
+  .monitor {
+    background: var(--panel);
+    border-left: 1px solid var(--border);
+    padding: 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    min-width: 0;
+  }
+  .mon-head { display: flex; justify-content: space-between; align-items: center; }
+  .mon-title { font-size: 13px; font-weight: 600; }
+  .video-stage {
+    flex: 1;
+    background: #0d0e11;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+    min-height: 360px;
+  }
+  video { width: 100%; height: 100%; object-fit: contain; }
+  audio { width: 92%; }
+  .empty-mon { color: var(--muted); font-size: 12.5px; text-align: center; padding: 20px; }
+
+  /* Modal for Keys / Debug */
+  .modal-backdrop {
+    display: none;
+    position: fixed;
+    inset: 0;
+    background: rgba(10, 11, 13, 0.72);
+    align-items: center;
+    justify-content: center;
+    z-index: 50;
+  }
+  .modal-backdrop.open { display: flex; }
+  .modal {
+    background: var(--panel);
+    border: 1px solid var(--border-strong);
+    border-radius: 10px;
+    width: 520px;
+    max-width: 92vw;
+    padding: 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .modal-head { display: flex; justify-content: space-between; align-items: center; }
+  .key-row { display: flex; flex-direction: column; gap: 6px; padding: 10px; background: var(--bg); border: 1px solid var(--border); border-radius: 7px; }
+  .key-row-top { display: flex; justify-content: space-between; font-size: 12.5px; font-weight: 600; }
+  .key-inputs { display: flex; gap: 8px; }
+  .key-inputs input { flex: 1; }
+  .dbg-row { display: flex; justify-content: space-between; padding: 6px 0; border-bottom: 1px solid var(--border); font-size: 12.5px; }
+</style>
+</head>
+<body>
+
+<div class="shell">
+  <!-- Left Rail -->
+  <aside class="rail">
+    <div class="brand">
+      <span class="brand-name">Clipper</span>
+      <button class="btn-ghost" onclick="newSession()">New session</button>
+    </div>
+    <div class="sessions" id="sessions-list"></div>
+    <div class="rail-foot">
+      <select id="model-select" onchange="onModelChange()">
+        <option value="nvidia/nemotron-3.5-lightning-30b-a3b">Nemotron 3.5 Lightning</option>
+        <option value="gemini-3.8-flash">Gemini 3.8 Flash</option>
+        <option value="gemini-3.6-flash">Gemini 3.6 Flash</option>
+        <option value="groq/openai/gpt-oss-120b">Groq GPT-OSS 120B</option>
+      </select>
+      <div class="rail-actions">
+        <button class="btn-ghost" onclick="openKeys()">API keys</button>
+        <button class="btn-ghost" onclick="openDebug()">Diagnostics</button>
+      </div>
+    </div>
+  </aside>
+
+  <!-- Center Workspace -->
+  <main class="workspace">
+    <div class="attach-bar">
+      <input id="file-picker" type="file" multiple accept=".pdf,.docx,.txt,.md,.json,.csv,.png,.jpg,.jpeg,.webp,.mp4,.mov,.mp3,.wav" style="display:none" onchange="onFilesPicked(this)" />
+      <button class="btn-ghost" onclick="document.getElementById('file-picker').click()">Attach files</button>
+      <input id="folder-input" type="text" placeholder="Optional local clips folder path" style="flex:1;min-width:180px;" />
+      <div class="chips" id="file-chips"></div>
+    </div>
+
+    <div class="plan-bar" id="plan-bar"></div>
+
+    <div class="thread" id="thread">
+      <div class="msg assistant">Ready. Attach a brief or folder, or describe what you want to build or extract.</div>
+    </div>
+
+    <div class="composer">
+      <textarea id="prompt-input" placeholder="Describe what to build, extract, cut, or edit..." onkeydown="onKey(event)"></textarea>
+      <button class="btn-primary" id="send-btn" onclick="send()">Send</button>
+    </div>
+  </main>
+
+  <!-- Right Monitor -->
+  <aside class="monitor">
+    <div class="mon-head">
+      <span class="mon-title" id="mon-title">Output monitor</span>
+      <a id="dl-btn" href="#" download class="btn-ghost" style="display:none;text-decoration:none;">Download</a>
+    </div>
+    <div class="video-stage" id="video-stage">
+      <div class="empty-mon">Rendered video or audio appears here once generated.</div>
+    </div>
+  </aside>
+</div>
+
+<!-- Keys / Debug Modal -->
+<div class="modal-backdrop" id="modal-bg" onclick="if(event.target===this) closeModal()">
+  <div class="modal">
+    <div class="modal-head">
+      <strong id="modal-title">Settings</strong>
+      <button class="btn-ghost" onclick="closeModal()">Close</button>
+    </div>
+    <div id="modal-body"></div>
+  </div>
+</div>
+
+<script>
+let currentSid = null;
+let pickedFiles = [];
+let busy = false;
+
+function onFilesPicked(inp) {
+  pickedFiles = Array.from(inp.files || []);
+  const box = document.getElementById('file-chips');
+  box.innerHTML = '';
+  pickedFiles.forEach(f => {
+    const s = document.createElement('span');
+    s.className = 'chip';
+    s.textContent = f.name;
+    box.appendChild(s);
+  });
+}
+
+function renderPlan(tasks) {
+  const bar = document.getElementById('plan-bar');
+  bar.innerHTML = '';
+  if (!tasks || !tasks.length) {
+    bar.classList.remove('visible');
+    return;
+  }
+  bar.classList.add('visible');
+  tasks.forEach(t => {
+    const el = document.createElement('span');
+    el.className = `plan-task ${t.status || 'pending'}`;
+    const mark = t.status === 'done' ? '✓' : (t.status === 'in_progress' ? '●' : (t.status === 'failed' ? '✗' : '○'));
+    el.textContent = `${mark} ${t.title}`;
+    bar.appendChild(el);
+  });
+}
+
+function renderMedia(mediaPath, name) {
+  const stage = document.getElementById('video-stage');
+  const dl = document.getElementById('dl-btn');
+  const title = document.getElementById('mon-title');
+  if (!mediaPath) {
+    stage.innerHTML = '<div class="empty-mon">Rendered video or audio appears here once generated.</div>';
+    dl.style.display = 'none';
+    title.textContent = 'Output monitor';
+    return;
+  }
+  const url = `/api/media?path=${encodeURIComponent(mediaPath)}&t=${Date.now()}`;
+  const isAudio = /\.(mp3|wav|m4a)$/i.test(mediaPath);
+  stage.innerHTML = isAudio
+    ? `<audio controls src="${url}"></audio>`
+    : `<video controls playsinline src="${url}"></video>`;
+  dl.href = url;
+  dl.style.display = 'inline-block';
+  title.textContent = name || 'Output monitor';
+}
+
+function appendMsg(role, text) {
+  const th = document.getElementById('thread');
+  const d = document.createElement('div');
+  d.className = `msg ${role}`;
+  d.textContent = text;
+  th.appendChild(d);
+  th.scrollTop = th.scrollHeight;
+  return d;
+}
+
+async function refreshSessions() {
+  const r = await fetch('/api/sessions');
+  const d = await r.json();
+  const list = document.getElementById('sessions-list');
+  list.innerHTML = '';
+  (d.sessions || []).forEach(s => {
+    const row = document.createElement('div');
+    row.className = 'sess-row' + (s.id === currentSid ? ' active' : '');
+    row.onclick = () => loadSession(s.id);
+    const t = document.createElement('span');
+    t.className = 'sess-title';
+    t.textContent = s.title || s.id;
+    const del = document.createElement('button');
+    del.className = 'sess-del';
+    del.textContent = '×';
+    del.onclick = async (e) => {
+      e.stopPropagation();
+      await fetch(`/api/sessions/${s.id}`, { method: 'DELETE' });
+      if (currentSid === s.id) await newSession();
+      else await refreshSessions();
+    };
+    row.append(t, del);
+    list.appendChild(row);
+  });
+}
+
+async function newSession() {
+  const r = await fetch('/api/sessions/new', { method: 'POST' });
+  const d = await r.json();
+  currentSid = d.id;
+  document.getElementById('thread').innerHTML = '';
+  appendMsg('assistant', 'Ready. Attach a brief or folder, or describe what you want to build or extract.');
+  renderPlan([]);
+  renderMedia(null);
+  await refreshSessions();
+}
+
+async function loadSession(sid) {
+  const r = await fetch(`/api/sessions/${sid}`);
+  if (!r.ok) return;
+  const d = await r.json();
+  currentSid = sid;
+  const th = document.getElementById('thread');
+  th.innerHTML = '';
+  (d.messages || []).forEach(m => appendMsg(m.role, m.content));
+  if (!(d.messages || []).length) appendMsg('assistant', 'Ready.');
+  renderPlan(d.plan || []);
+  renderMedia(d.media_path, d.media_path ? d.media_path.split(/[\\/]/).pop() : null);
+  await refreshSessions();
+}
+
+async function onModelChange() {
+  if (!currentSid) return;
+  const model = document.getElementById('model-select').value;
+  await fetch(`/api/sessions/${currentSid}/model`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ model })
+  });
+}
+
+function onKey(e) {
+  if (e.key === 'Enter' && !e.shiftKey) {
+    e.preventDefault();
+    send();
+  }
+}
+
+async function send() {
+  if (busy) return;
+  const inp = document.getElementById('prompt-input');
+  const prompt = inp.value.trim();
+  if (!prompt && !pickedFiles.length) return;
+  if (!currentSid) await newSession();
+
+  busy = true;
+  document.getElementById('send-btn').disabled = true;
+  inp.value = '';
+  appendMsg('user', prompt || `Attached ${pickedFiles.length} file(s)`);
+
+  const fd = new FormData();
+  fd.append('prompt', prompt);
+  fd.append('folder', document.getElementById('folder-input').value.trim());
+  fd.append('model', document.getElementById('model-select').value);
+  pickedFiles.forEach(f => fd.append('files', f));
+  pickedFiles = [];
+  document.getElementById('file-picker').value = '';
+  document.getElementById('file-chips').innerHTML = '';
+
+  await fetch(`/api/sessions/${currentSid}/chat`, { method: 'POST', body: fd });
+  refreshSessions();
+
+  let assistantEl = null;
+  const toolCards = [];
+  const th = document.getElementById('thread');
+  const es = new EventSource(`/api/sessions/${currentSid}/stream`);
+
+  es.addEventListener('plan', e => renderPlan(JSON.parse(e.data).tasks));
+  es.addEventListener('token', e => {
+    const d = JSON.parse(e.data);
+    if (!assistantEl) assistantEl = appendMsg('assistant', '');
+    assistantEl.textContent += d.text;
+    th.scrollTop = th.scrollHeight;
+  });
+  es.addEventListener('tool_start', e => {
+    assistantEl = null;
+    const d = JSON.parse(e.data);
+    const card = document.createElement('div');
+    card.className = 'tool-card';
+    const argsStr = Object.entries(d.args || {}).map(([k, v]) => `${k}=${JSON.stringify(v)}`).join(' ').slice(0, 140);
+    card.innerHTML = `<div class="tool-head"><span class="tool-name">${d.tool}</span><span>running</span></div>` +
+      (argsStr ? `<div class="tool-args">${argsStr.replace(/</g, '&lt;')}</div>` : '');
+    th.appendChild(card);
+    th.scrollTop = th.scrollHeight;
+    toolCards.push(card);
+  });
+  es.addEventListener('tool_end', e => {
+    const d = JSON.parse(e.data);
+    const card = toolCards[toolCards.length - 1];
+    if (card) {
+      const st = card.querySelector('.tool-head span:last-child');
+      st.textContent = d.ok ? `done (${d.duration_ms}ms)` : `failed (${d.duration_ms}ms)`;
+      st.style.color = d.ok ? 'var(--ok)' : 'var(--err)';
+      if (d.summary) {
+        const det = document.createElement('details');
+        det.innerHTML = '<summary style="cursor:pointer;">output</summary><pre></pre>';
+        det.querySelector('pre').textContent = d.summary;
+        card.appendChild(det);
+      }
+    }
+    th.scrollTop = th.scrollHeight;
+  });
+  es.addEventListener('media', e => {
+    const d = JSON.parse(e.data);
+    renderMedia(d.path, d.name);
+  });
+  es.addEventListener('done', () => {
+    busy = false;
+    document.getElementById('send-btn').disabled = false;
+    refreshSessions();
+    es.close();
+  });
+  es.addEventListener('error', () => {
+    busy = false;
+    document.getElementById('send-btn').disabled = false;
+    es.close();
+  });
+}
+
+function closeModal() { document.getElementById('modal-bg').classList.remove('open'); }
+
+async function openKeys() {
+  document.getElementById('modal-title').textContent = 'API keys';
+  const r = await fetch('/api/keys');
+  const d = await r.json();
+  const defs = [
+    { env: 'GROQ_API_KEY', p: 'groq', label: 'Groq' },
+    { env: 'GEMINI_API_KEY', p: 'gemini', label: 'Google Gemini' },
+    { env: 'NVIDIA_API_KEY', p: 'nvidia', label: 'NVIDIA NIM' }
+  ];
+  const body = document.getElementById('modal-body');
+  body.innerHTML = defs.map(k => `
+    <div class="key-row">
+      <div class="key-row-top"><span>${k.label}</span><span id="kb-${k.env}" style="color:var(--muted)">${d.masked[k.env] || 'Unset'}</span></div>
+      <div class="key-inputs">
+        <input id="ki-${k.env}" type="password" placeholder="Paste ${k.env}" />
+        <button class="btn-ghost" onclick="saveKey('${k.p}','${k.env}')">Save &amp; Test</button>
+      </div>
+      <div id="ks-${k.env}" style="font-size:11.5px;color:var(--muted)"></div>
+    </div>
+  `).join('');
+  document.getElementById('modal-bg').classList.add('open');
+}
+
+async function saveKey(provider, envKey) {
+  const val = document.getElementById('ki-' + envKey).value.trim();
+  const st = document.getElementById('ks-' + envKey);
+  st.textContent = 'Testing...';
+  const r = await fetch('/api/keys/save-test', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ provider, env_key: envKey, api_key: val || null })
+  });
+  const d = await r.json();
+  st.style.color = d.ok ? 'var(--ok)' : 'var(--err)';
+  st.textContent = d.ok ? `Connected (${(d.models || []).length} models)` : (d.error || 'Failed');
+  if (d.masked) document.getElementById('kb-' + envKey).textContent = d.masked;
+}
+
+async function openDebug() {
+  document.getElementById('modal-title').textContent = 'System diagnostics';
+  const body = document.getElementById('modal-body');
+  body.innerHTML = '<div style="color:var(--muted)">Running checks...</div>';
+  document.getElementById('modal-bg').classList.add('open');
+  const r = await fetch('/api/debug');
+  const d = await r.json();
+  body.innerHTML = (d.checks || []).map(c => `
+    <div class="dbg-row">
+      <span>${c.name}</span>
+      <span style="color:${c.ok ? 'var(--ok)' : 'var(--err)'}">${c.ok ? 'Pass' : 'Fail'}</span>
+    </div>
+  `).join('');
+}
+
+(async function init() {
+  await refreshSessions();
+  const first = document.querySelector('.sess-row');
+  if (first) first.click();
+  else await newSession();
+})();
+</script>
+</body>
+</html>

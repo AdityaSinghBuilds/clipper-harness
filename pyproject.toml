@@ -1,0 +1,42 @@
+[build-system]
+requires = ["hatchling>=1.24.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "clipper-harness"
+version = "0.2.0"
+description = "Autonomous standalone CLI & Web UI video-creation and clipping agent harness using verified free-tier models."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [
+  { name = "Clipper Harness Team" }
+]
+dependencies = [
+  "typer>=0.12.5",
+  "rich>=13.8.0",
+  "prompt_toolkit>=3.0.48",
+  "fastapi>=0.115.0",
+  "uvicorn>=0.30.0",
+  "pydantic>=2.8.0",
+  "pydantic-settings>=2.4.0",
+  "python-dotenv>=1.0.1",
+  "httpx>=0.27.2",
+  "openai>=1.50.0",
+  "google-genai>=0.5.0",
+  "pymupdf>=1.24.10",
+  "Pillow>=10.4.0",
+  "playwright>=1.47.0",
+  "yt-dlp>=2024.8.6",
+  "edge-tts>=6.1.12",
+  "imageio-ffmpeg>=0.5.1",
+]
+
+[project.scripts]
+clipper = "clipper.cli:app"
+
+[tool.hatch.build.targets.wheel]
+packages = ["clipper"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"clipper/web/static" = "clipper/web/static"
